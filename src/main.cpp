@@ -43,40 +43,26 @@ const char* CLASS_NAMES[] = {
 const int NUM_CLASSES    = 5;
 const int FALL_CLASS_IDX = 0;
 
-// =========================================================
-// NORMALIZATION
-// Python không dùng StandardScaler -> để 0/1
-// Nếu có thêm scaler thì điền giá trị thực vào đây
-// =========================================================
 
 const float SCALER_MEAN[NUM_FEATURES] = {0, 0, 0, 0, 0, 0};
 const float SCALER_STD[NUM_FEATURES]  = {1, 1, 1, 1, 1, 1};
 
-// =========================================================
-// CALIBRATION OFFSETS — khớp với code thu dữ liệu
-// Cả accel lẫn gyro đều trừ offset
-// AccelZ offset = mean_Z - GRAVITY (loại bỏ trọng lực)
-// =========================================================
 
 float gyroX_offset  = 0.0f;
 float gyroY_offset  = 0.0f;
 float gyroZ_offset  = 0.0f;
 float accelX_offset = 0.0f;
 float accelY_offset = 0.0f;
-float accelZ_offset = 0.0f;   // = mean_accelZ - 9.81
+float accelZ_offset = 0.0f;
 
 const float GRAVITY = 9.81f;
-
-// =========================================================
-// TFLITE
-// =========================================================
 
 const tflite::Model*      tflite_model = nullptr;
 tflite::MicroInterpreter* interpreter  = nullptr;
 TfLiteTensor*             model_input  = nullptr;
 TfLiteTensor*             model_output = nullptr;
 
-const int kTensorArenaSize = 200 * 1024;   // 200KB từ PSRAM
+const int kTensorArenaSize = 200 * 1024;
 uint8_t*  tensor_arena     = nullptr;
 
 float input_scale       = 1.0f;
@@ -84,16 +70,10 @@ int   input_zero_point  = 0;
 float output_scale      = 1.0f;
 int   output_zero_point = 0;
 
-// =========================================================
-// SLIDING WINDOW BUFFER
-// =========================================================
 
 static float sample_buffer[WINDOW_SIZE][NUM_FEATURES];
 int          sample_count = 0;
 
-// =========================================================
-// HELPER: normalize + quantize float -> int8
-// =========================================================
 
 inline int8_t quantize(float raw, int feat_idx) {
     float norm = (raw - SCALER_MEAN[feat_idx]) / SCALER_STD[feat_idx];
@@ -103,9 +83,6 @@ inline int8_t quantize(float raw, int feat_idx) {
     return (int8_t)q;
 }
 
-// =========================================================
-// HELPER: copy sample_buffer -> input tensor
-// =========================================================
 
 void fill_input_tensor() {
     for (int t = 0; t < WINDOW_SIZE; t++) {
@@ -116,9 +93,6 @@ void fill_input_tensor() {
     }
 }
 
-// =========================================================
-// CALIBRATION — khớp hoàn toàn với code thu dữ liệu
-// =========================================================
 
 void calibrateSensor() {
     Serial.println("  Starting calibration... Keep STILL!");
@@ -147,7 +121,6 @@ void calibrateSensor() {
     accelY_offset /= 1000.0f;
     accelZ_offset /= 1000.0f;
 
-    // Loại bỏ trọng lực khỏi trục Z — khớp code thu thập
     accelZ_offset = accelZ_offset - GRAVITY;
 
     Serial.println("  Calibration done!");
@@ -157,30 +130,24 @@ void calibrateSensor() {
         accelX_offset, accelY_offset, accelZ_offset);
 }
 
-// =========================================================
-// SETUP
-// =========================================================
 
 void setup() {
     Serial.begin(115200);
     delay(500);
 
-    // --- MPU6050 ---
-    // !! PHẢI khớp với code thu dữ liệu !!
     Wire.begin(I2C_SDA, I2C_SCL);
     if (!mpu.begin(0x68, &Wire)) {
         Serial.println("ERROR: MPU6050 not found!");
         while (1) delay(10);
     }
-    mpu.setAccelerometerRange(MPU6050_RANGE_8_G);     // ±8G  — khớp code thu thập
-    mpu.setGyroRange(MPU6050_RANGE_500_DEG);          // ±500 — khớp code thu thập
+    mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
+    mpu.setGyroRange(MPU6050_RANGE_500_DEG);
     mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
 
     neopixelWrite(LED_PIN, 0, 0, 0);
     calibrateSensor();
-    neopixelWrite(LED_PIN, 0, 50, 0);   // xanh lá = sẵn sàng
+    neopixelWrite(LED_PIN, 0, 50, 0);
 
-    // --- WiFi ---
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     Serial.print("  Connecting WiFi...");
     while (WiFi.status() != WL_CONNECTED) {
@@ -191,7 +158,6 @@ void setup() {
         WiFi.localIP().toString().c_str());
     server.begin();
 
-    // --- RAM info ---
     if (psramFound()) {
         Serial.printf("  PSRAM : %d KB  Free DRAM: %d KB\n",
             ESP.getPsramSize() / 1024,
@@ -201,7 +167,6 @@ void setup() {
         while (1);
     }
 
-    // --- Cấp phát tensor_arena từ PSRAM ---
     tensor_arena = (uint8_t*)heap_caps_aligned_alloc(
         16, kTensorArenaSize,
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
@@ -213,8 +178,7 @@ void setup() {
     Serial.printf("  Arena: %dKB @ PSRAM 0x%08X\n",
         kTensorArenaSize / 1024, (uint32_t)tensor_arena);
 
-    // --- Load model ---
-    tflite_model = tflite::GetModel(_content_sisfall_cnn_lstm_int8_tflite);//_content_model_lstm_int8_tflite
+    tflite_model = tflite::GetModel(_content_sisfall_cnn_lstm_int8_tflite);
     if (tflite_model->version() != TFLITE_SCHEMA_VERSION) {
         Serial.printf("ERROR: schema mismatch %d vs %d\n",
             tflite_model->version(), TFLITE_SCHEMA_VERSION);
@@ -252,47 +216,33 @@ void setup() {
     Serial.println("\n  === READY ===\n");
 }
 
-// =========================================================
-// LOOP
-// =========================================================
 
 void loop() {
     unsigned long t_start = millis();
 
-    // Nhận WiFi client mới
     WiFiClient newClient = server.available();
     if (newClient) {
         client = newClient;
         Serial.println("[WiFi] Client connected!");
     }
 
-    // Đọc cảm biến
     sensors_event_t a, g, temp;
     mpu.getEvent(&a, &g, &temp);
 
-    // -------------------------------------------------------
-    // Xử lý đơn vị KHỚP VỚI CODE THU DỮ LIỆU:
-    //
-    // Code thu thập:
-    //   real_ax = a.acceleration.x - accelX_offset  (m/s², raw)
-    //   real_gx = g.gyro.x - gyroX_offset           (rad/s, raw)
-    //
-    // KHÔNG convert sang G hay deg/s
-    // -------------------------------------------------------
     float raw_ax = a.acceleration.x - accelX_offset;
     float raw_ay = a.acceleration.y - accelY_offset;
-    float raw_az = a.acceleration.z - accelZ_offset; // Z đã trừ gravity (m/s²)
+    float raw_az = a.acceleration.z - accelZ_offset;
 
     float raw_gx = g.gyro.x - gyroX_offset;
     float raw_gy = g.gyro.y - gyroY_offset;
     float raw_gz = g.gyro.z - gyroZ_offset;
 
-    // Ép kiểu (Convert) cho KHỚP HOÀN TOÀN với Python
-    float ax = raw_ax / 9.81f;           // m/s² -> G
+
+    float ax = raw_ax / 9.81f;         
     float ay = raw_ay / 9.81f;
     float az = raw_az / 9.81f;
 
-    float gx = raw_gx * 57.2958f;        // rad/s -> deg/s
+    float gx = raw_gx * 57.2958f;      
     float gy = raw_gy * 57.2958f;
     float gz = raw_gz * 57.2958f;
 
@@ -303,7 +253,6 @@ void loop() {
     sample_buffer[sample_count][4] = gy;
     sample_buffer[sample_count][5] = gz;
     sample_count++;
-    // Khi đủ 1 window
     if (sample_count == WINDOW_SIZE) {
 
         fill_input_tensor();
@@ -323,7 +272,6 @@ void loop() {
                 }
             }
 
-            // Build payload
             String payload = "";
             for (int i = 0; i < NUM_CLASSES; i++) {
                 payload += CLASS_NAMES[i];
@@ -333,14 +281,13 @@ void loop() {
                 if (i < NUM_CLASSES - 1) payload += "|";
             }
 
-            // Cảnh báo ngã
             bool is_fall = (max_class == FALL_CLASS_IDX) &&
                            (scores[FALL_CLASS_IDX] * 100.0f > 60.0f);
             if (is_fall) {
                 payload += "|***FALL***";
-                neopixelWrite(LED_PIN, 80, 0, 0);    // đỏ
+                neopixelWrite(LED_PIN, 80, 0, 0);
             } else {
-                neopixelWrite(LED_PIN, 0, 50, 0);    // xanh lá
+                neopixelWrite(LED_PIN, 0, 50, 0);
             }
 
             Serial.println(payload);
@@ -352,7 +299,7 @@ void loop() {
             Serial.println("ERROR: Inference failed!");
         }
 
-        // Sliding window
+
         int keep = WINDOW_SIZE - STRIDE_SAMPLES;
         memmove(
             &sample_buffer[0][0],
@@ -362,7 +309,6 @@ void loop() {
         sample_count = keep;
     }
 
-    // Giữ đúng 20Hz — khớp delay(50) trong code thu thập
     unsigned long elapsed = millis() - t_start;
     if (elapsed < SAMPLING_PERIOD_MS) {
         delay(SAMPLING_PERIOD_MS - elapsed);
