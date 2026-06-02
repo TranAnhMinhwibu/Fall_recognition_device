@@ -12,8 +12,8 @@
 #include "model.h"
 
 
-const char* WIFI_SSID     = "Mafty Navue Erin";
-const char* WIFI_PASSWORD = "Hathaway";
+const char* WIFI_SSID     = "WIfi name";
+const char* WIFI_PASSWORD = "Wifi password";
 
 WiFiServer server(8080);
 WiFiClient client;
