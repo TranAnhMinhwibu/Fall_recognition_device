@@ -1,4 +1,3 @@
-
 #include <Arduino.h>
 #include <WiFi.h>
 #include <Wire.h>
@@ -12,7 +11,7 @@
 #include "model.h"
 
 
-const char* WIFI_SSID     = "WIfi name";
+const char* WIFI_SSID     = "Wifi name";
 const char* WIFI_PASSWORD = "Wifi password";
 
 WiFiServer server(8080);
@@ -21,31 +20,44 @@ WiFiClient client;
 
 #define I2C_SCL  4
 #define I2C_SDA  5
-#define LED_PIN  48  
+#define LED_PIN  48
 
 Adafruit_MPU6050 mpu;
 
 
-#define SAMPLING_FREQ_HZ    20
-#define SAMPLING_PERIOD_MS  50     
-#define WINDOW_SIZE         50
-#define STRIDE_SAMPLES      25
-#define NUM_FEATURES        6
+#define SAMPLING_FREQ_HZ    20      // 20Hz
+#define SAMPLING_PERIOD_MS  50      // 1000 / 20Hz = 50ms
+#define WINDOW_SIZE         20      // WINDOW_SIZE lúc train (20 mẫu * 50ms = 1 giây/cửa sổ)
+#define STRIDE_SAMPLES      10      // STRIDE lúc train (10 mẫu * 50ms = 0.5 giây trượt)
+#define NUM_FEATURES        6       // accX,accY,accZ,gyrX,gyrY,gyrZ
 
 
 const char* CLASS_NAMES[] = {
-    "fall",
+    "falling",
     "lying",
     "sitting",
     "standing",
     "walking",
 };
 const int NUM_CLASSES    = 5;
-const int FALL_CLASS_IDX = 0;
+const int FALL_CLASS_IDX = 0; 
 
-
-const float SCALER_MEAN[NUM_FEATURES] = {0, 0, 0, 0, 0, 0};
-const float SCALER_STD[NUM_FEATURES]  = {1, 1, 1, 1, 1, 1};
+const float SCALER_MEAN[NUM_FEATURES] = {
+    -0.718782f,   
+    -0.064744f,   
+    0.149557f,   
+    -0.284770f,   
+    -0.569556f,   
+    0.251157f,   
+};
+const float SCALER_STD[NUM_FEATURES] = {
+    0.372413f,   
+    0.288767f,   
+    0.536908f,   
+    22.652686f,   
+    17.217356f,   
+    16.240464f,   
+};
 
 
 float gyroX_offset  = 0.0f;
@@ -142,7 +154,7 @@ void setup() {
     }
     mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
     mpu.setGyroRange(MPU6050_RANGE_500_DEG);
-    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);  
 
     neopixelWrite(LED_PIN, 0, 0, 0);
     calibrateSensor();
@@ -201,15 +213,35 @@ void setup() {
     model_input  = interpreter->input(0);
     model_output = interpreter->output(0);
 
+    int expected_input_len = WINDOW_SIZE * NUM_FEATURES;
+    int actual_input_len   = model_input->bytes / sizeof(int8_t);
+    if (actual_input_len != expected_input_len) {
+        Serial.printf(
+            "ERROR: Input tensor size mismatch! model=%d, code expects=%d "
+            "(kiểm tra lại NUM_FEATURES/WINDOW_SIZE)\n",
+            actual_input_len, expected_input_len);
+        while (1);
+    }
+
+    int expected_output_len = NUM_CLASSES;
+    int actual_output_len   = model_output->bytes / sizeof(int8_t);
+    if (actual_output_len != expected_output_len) {
+        Serial.printf(
+            "ERROR: Output tensor size mismatch! model=%d, code expects=%d "
+            "(kiểm tra lại NUM_CLASSES/CLASS_NAMES)\n",
+            actual_output_len, expected_output_len);
+        while (1);
+    }
+
     input_scale       = model_input->params.scale;
     input_zero_point  = model_input->params.zero_point;
     output_scale      = model_output->params.scale;
     output_zero_point = model_output->params.zero_point;
 
-    Serial.printf("  Input  : type=%d scale=%.6f zp=%d\n",
-        model_input->type, input_scale, input_zero_point);
-    Serial.printf("  Output : type=%d scale=%.6f zp=%d\n",
-        model_output->type, output_scale, output_zero_point);
+    Serial.printf("  Input  : type=%d scale=%.6f zp=%d len=%d\n",
+        model_input->type, input_scale, input_zero_point, actual_input_len);
+    Serial.printf("  Output : type=%d scale=%.6f zp=%d len=%d\n",
+        model_output->type, output_scale, output_zero_point, actual_output_len);
     Serial.printf("  Arena used: %d / %d bytes\n",
         (int)interpreter->arena_used_bytes(), kTensorArenaSize);
 
@@ -237,12 +269,11 @@ void loop() {
     float raw_gy = g.gyro.y - gyroY_offset;
     float raw_gz = g.gyro.z - gyroZ_offset;
 
+    float ax = raw_ax / GRAVITY;
+    float ay = raw_ay / GRAVITY;
+    float az = raw_az / GRAVITY;
 
-    float ax = raw_ax / 9.81f;         
-    float ay = raw_ay / 9.81f;
-    float az = raw_az / 9.81f;
-
-    float gx = raw_gx * 57.2958f;      
+    float gx = raw_gx * 57.2958f;
     float gy = raw_gy * 57.2958f;
     float gz = raw_gz * 57.2958f;
 
@@ -253,6 +284,7 @@ void loop() {
     sample_buffer[sample_count][4] = gy;
     sample_buffer[sample_count][5] = gz;
     sample_count++;
+
     if (sample_count == WINDOW_SIZE) {
 
         fill_input_tensor();
@@ -298,7 +330,6 @@ void loop() {
         } else {
             Serial.println("ERROR: Inference failed!");
         }
-
 
         int keep = WINDOW_SIZE - STRIDE_SAMPLES;
         memmove(
